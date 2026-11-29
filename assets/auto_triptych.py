@@ -9,9 +9,11 @@ import subprocess
 import json
 import argparse
 from pathlib import Path
+from PIL import Image
+import numpy as np
 
 # 配置
-BGM_PATH = "/workspaces/hermes-agent/assets/YTDown.com_YouTube_Runway-Dreams-Chill-Pop-MV-Uplifting-Rom_Media_SOZKhgyEIcY_009_128k.mp3"
+BGM_PATH = "/workspaces/hermes/assets/bgm/YTDown.com_YouTube_Runway-Dreams-Chill-Pop-MV-Uplifting-Rom_Media_SOZKhgyEIcY_009_128k.mp3"
 BGM_DURATION = 172.486531
 FADE_START = BGM_DURATION - 3
 
@@ -48,6 +50,23 @@ def get_video_info(video_path):
         print(f"  ✗ 解析失败: {e}")
         return None
 
+
+def detect_content_box(video_path):
+    """在 2x 帧上检测内容框（黑边之间的非黑区域），返回 (x, y, w, h)。"""
+    tmp = "/tmp/triptych_first_frame.png"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "0", "-i", video_path,
+                    "-frames:v", "1", tmp], check=False)
+    try:
+        a = np.asarray(Image.open(tmp).convert("L"))
+    except Exception:
+        return (0, 0, 598, 1080)
+    col = (a > 16).mean(axis=0)
+    xs = np.where(col > 0.5)[0]
+    if len(xs) == 0:
+        return (0, 0, a.shape[1], a.shape[0])
+    return (int(xs[0]), 0, int(xs[-1]) - int(xs[0]) + 1, a.shape[0])
+
+
 def generate_triptych(video_path, output_path):
     """生成三联视频"""
     info = get_video_info(video_path)
@@ -59,12 +78,18 @@ def generate_triptych(video_path, output_path):
     aspect = w / h
     print(f"  分辨率: {w}x{h}, 宽高比: {aspect:.2f}")
     
-    # 简化处理：固定裁剪比例
-    # 横屏视频裁竖内容
-    if aspect > 1.3:
-        crop_w, crop_h, crop_x, crop_y = 598, 1080, 0, 0
-    else:
-        crop_w, crop_h, crop_x, crop_y = w, h, 0, 0
+    # seg9：在 2x 帧上检测内容框（黑边之间的非黑区域），在内容框内居中裁剪
+    # 为原管线的 598:1080 竖切比例（缩放后高 1156>1080，走裁剪分支，无黑边）
+    bx, by, bw, bh = detect_content_box(video_path)
+    print(f"内容框: x={bx}..{bx + bw - 1} (w={bw}), y={by}..{by + bh - 1} (h={bh})")
+    crop_h = bh
+    crop_w = int(crop_h * 598 / 1080)
+    if crop_w > bw:
+        crop_w = bw
+        crop_h = int(crop_w * 1080 / 598)
+    crop_x = bx + (bw - crop_w) // 2
+    crop_y = by + (bh - crop_h) // 2
+    print(f"三联裁剪: x={crop_x}, y={crop_y}, w={crop_w}, h={crop_h}")
     
     # 等比缩放到640宽
     scale_h = int(640 * crop_h / crop_w)
@@ -97,15 +122,22 @@ def generate_triptych(video_path, output_path):
         return False
 
 def generate_title_card(output_path):
-    """生成2秒标题卡"""
-    print(f"  生成标题卡...")
-    cmd = f'ffmpeg -hide_banner -y -f lavfi -i "color=c=black:s=1920x1080:d=2" -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -aspect 16:9 "{output_path}"'
+    """生成2秒标题卡：使用 cover.py 脚本 (make_jiuai_cover.py) 生成的封面。"""
+    print(f"生成标题卡（cover.py 封面）...")
+    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_jiuai_cover.py")
+    cover_png = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_jiuai.png")
+    r = subprocess.run([sys.executable, cover_script], capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(cover_png):
+        print(f"✗ cover.py 封面生成失败：{r.stderr[-500:]}")
+        return False
+    cmd = f'''ffmpeg -y -v error -loop 1 -i "{cover_png}" -vf "scale=1920:1080" -t 2 -r 25 -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -aspect 16:9 "{output_path}"'''
     result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if result.returncode == 0:
-        print(f"  ✓ 标题卡完成")
+        print(f"✓ 标题卡完成（cover.py 封面，2s，1920x1080）")
         return True
-    print(f"  ✗ 标题卡生成失败")
+    print(f"✗ 标题卡生成失败")
     return False
+
 
 def concat_videos(title_path, triptych_path, output_path):
     """合并视频"""
@@ -135,31 +167,17 @@ def add_bgm(combined_path, output_path):
     return False
 
 def generate_cover(video_path, cover_path, title="作品"):
-    """生成封面"""
-    print(f"  生成封面...")
-    hero_path = "/tmp/hero_frame.jpg"
-    
-    # 提取第一帧
-    cmd = f'ffmpeg -hide_banner -y -ss 0.1 -i "{video_path}" -frames:v 1 -update 1 "{hero_path}"'
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    
-    if result.returncode != 0 or not os.path.exists(hero_path):
-        print(f"  ✗ 无法提取帧")
-        return False
-    
-    # 生成封面
-    cmd = f'ffmpeg -hide_banner -y -i "{hero_path}"'
-    cmd += f' -vf "scale=1280:720:flags=lanczos,drawtext=text=\'{title}\':fontsize=80:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2"'
-    cmd += f' "{cover_path}"'
-    
-    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-    os.remove(hero_path)
-    
+    """用 cover.py 脚本 (make_jiuai_cover.py) 生成封面，替代内置简单封面。"""
+    print(f"生成封面（cover.py 脚本）：{title}")
+    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_jiuai_cover.py")
+    result = subprocess.run([sys.executable, cover_script, "--out", str(cover_path)],
+                            capture_output=True, text=True)
     if result.returncode == 0 and os.path.exists(cover_path):
-        print(f"  ✓ 封面完成")
+        print(f"✓ 封面完成：{cover_path}")
         return True
-    print(f"  ✗ 封面生成失败")
+    print(f"✗ 封面生成失败：{result.stderr[-500:]}")
     return False
+
 
 def upload_to_gofile(file_path):
     """上传到gofile.io"""
@@ -202,7 +220,7 @@ def main():
         candidates = [
             video_path,
             f"new videos/{video_path}",
-            f"/workspaces/hermes-agent/assets/{video_path}"
+            f"/workspaces/hermes/assets/{video_path}"
         ]
         for cand in candidates:
             if os.path.exists(cand):
