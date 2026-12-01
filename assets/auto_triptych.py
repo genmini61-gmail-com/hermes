@@ -15,6 +15,9 @@ import numpy as np
 # 配置
 BGM_PATH = "/workspaces/hermes/assets/bgm/YTDown.com_YouTube_Runway-Dreams-Chill-Pop-MV-Uplifting-Rom_Media_SOZKhgyEIcY_009_128k.mp3"
 BGM_DURATION = 172.486531
+# cover.py wiring (seg9 default: jiuai; seg10: qingshu, seg11: gaobai)
+COVER_SCRIPT = "make_jiuai_cover.py"
+COVER_PNG = "cover_jiuai.png"
 FADE_START = BGM_DURATION - 3
 
 def run_cmd(cmd, desc=""):
@@ -122,10 +125,10 @@ def generate_triptych(video_path, output_path):
         return False
 
 def generate_title_card(output_path):
-    """生成2秒标题卡：使用 cover.py 脚本 (make_jiuai_cover.py) 生成的封面。"""
+    """生成2秒标题卡：使用 cover.py 脚本 (cover script) 生成的封面。"""
     print(f"生成标题卡（cover.py 封面）...")
-    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_jiuai_cover.py")
-    cover_png = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cover_jiuai.png")
+    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), COVER_SCRIPT)
+    cover_png = os.path.join(os.path.dirname(os.path.abspath(__file__)), COVER_PNG)
     r = subprocess.run([sys.executable, cover_script], capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(cover_png):
         print(f"✗ cover.py 封面生成失败：{r.stderr[-500:]}")
@@ -167,9 +170,9 @@ def add_bgm(combined_path, output_path):
     return False
 
 def generate_cover(video_path, cover_path, title="作品"):
-    """用 cover.py 脚本 (make_jiuai_cover.py) 生成封面，替代内置简单封面。"""
+    """用 cover.py 脚本 (cover script) 生成封面，替代内置简单封面。"""
     print(f"生成封面（cover.py 脚本）：{title}")
-    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_jiuai_cover.py")
+    cover_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), COVER_SCRIPT)
     result = subprocess.run([sys.executable, cover_script, "--out", str(cover_path)],
                             capture_output=True, text=True)
     if result.returncode == 0 and os.path.exists(cover_path):
@@ -211,10 +214,16 @@ def main():
     parser = argparse.ArgumentParser(description='全自动三联视频生成器')
     parser.add_argument('video', help='视频文件路径')
     parser.add_argument('--title', default=None, help='标题名')
+    parser.add_argument('--cover-script', default='make_jiuai_cover.py', help='cover.py script filename, e.g. make_qingshu_cover.py')
     
     args = parser.parse_args()
     
     video_path = args.video
+    global COVER_SCRIPT, COVER_PNG
+    COVER_SCRIPT = args.cover_script
+    _stem = os.path.basename(args.cover_script)
+    if _stem.startswith('make_') and _stem.endswith('_cover.py'):
+        COVER_PNG = 'cover_' + _stem[5:-9] + '.png'
     if not os.path.isabs(video_path):
         # 尝试相对路径
         candidates = [
